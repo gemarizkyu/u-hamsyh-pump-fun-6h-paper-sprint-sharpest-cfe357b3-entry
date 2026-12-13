@@ -25,9 +25,9 @@ const MIN_BUYERS = 10;
 const MIN_BUY_SHARE = 0.62;
 const MIN_RUNUP = 1.15; // price vs window start
 const NEAR_HIGH = 0.97; // price vs window high
-const FIRST_CLIP = 60_000_000n; // 0.08 SOL
-const ADD_CLIP = 60_000_000n;
-const MAX_STAKE = 240_000_000n; // 0.32 SOL per coin all-in
+const FIRST_CLIP = 60_000_000n; // 0.06 SOL first clip
+const ADD_CLIP = 60_000_000n; // 0.06 SOL per pyramid add
+const MAX_STAKE = 240_000_000n; // 0.24 SOL per coin all-in (first clip + 3 adds)
 const MAX_ADDS = 3;
 const ADD_DELAY = 20; // slots between clips
 const ADD_STEP = 1.02; // add only if price >= last clip price * this
@@ -205,6 +205,7 @@ await runBot({
       const curve = state.curves.get(mint);
       if (!curve || curve.complete) continue;
       const price = priceOf(curve.virtual_quote_reserves, curve.virtual_token_reserves);
+      if (!(price > 0) || !Number.isFinite(price)) continue; // empty curve: no clip math
       const cap = state.maxBuyLamports(mint);
       const held = state.positions.has(mint);
 
