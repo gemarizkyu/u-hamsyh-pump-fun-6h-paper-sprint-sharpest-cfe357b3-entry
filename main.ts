@@ -10,7 +10,8 @@
 // last clip and flow stays positive, so false starts stay cheap and runners
 // get size. Exits are mechanical: stop loss, trailing stop once in profit,
 // take profit, flow reversal, and a time cap. Small probe round trips keep the
-// 20-coin guardrail safely met even if momentum entries are scarce.
+// 20-coin guardrail safely met even if momentum entries are scarce; probes are
+// sized just above the 0.01 SOL round-trip floor so their fee drag stays tiny.
 
 import { runBot, type Batch, type BotState, type OrderInput, type Pubkey } from './vendor/makefun-bot.ts';
 
@@ -32,13 +33,13 @@ const MAX_ADDS = 3;
 const ADD_DELAY = 20; // slots between clips
 const ADD_STEP = 1.02; // add only if price >= last clip price * this
 const STOP = 0.85; // sell if value <= cost * this
-const TRAIL_ARM = 1.15; // trailing stop arms once value >= cost * this
+const TRAIL_ARM = 1.12; // trailing stop arms once value >= cost * this
 const TRAIL = 0.85; // sell if value <= peak value * this (once armed)
 const TAKE_PROFIT = 1.6; // sell if value >= cost * this
 const MAX_HOLD = 1500; // slots
 const REVERSAL_WINDOW = 250;
 const REVERSAL_OUTFLOW = 1_200_000_000n; // net sell SOL that counts as reversal
-const PROBE = 20_000_000n; // 0.02 SOL guardrail probe
+const PROBE = 15_000_000n; // 0.015 SOL guardrail probe (floor is 0.01)
 const FEE_KEEP = 0.9875; // approx value kept after curve fees on a sell
 
 interface TapeTrade {
@@ -142,6 +143,21 @@ function entrySignal(state: BotState, mint: Pubkey, c: Coin, now: number): boole
   return true;
 }
 
+// Why a held position should be sold now, or null to keep holding. Order
+// matters: probes leave at once, hard risk exits before profit taking, and
+// the slow exits (time cap, flow reversal) only fire when nothing sharper did.
+function exitReason(c: Coin, now: number, cost: number, value: number): string | null {
+  if (c.probe) return 'probe'; // probes round-trip immediately
+  if (value <= cost * STOP) return 'stop';
+  if (value >= cost * TAKE_PROFIT) return 'take-profit';
+  if (c.peakValue >= cost * TRAIL_ARM && value <= c.peakValue * TRAIL) return 'trailing';
+  if (c.firstBuySlot >= 0 && now - c.firstBuySlot > MAX_HOLD) return 'time-cap';
+  if (value < cost * 1.05 && flow(c, now, REVERSAL_WINDOW).net < -REVERSAL_OUTFLOW) {
+    return 'reversal';
+  }
+  return null;
+}
+
 await runBot({
   onBatch(state: BotState, batch: Batch): OrderInput[] {
     const now = batch.slot;
@@ -183,14 +199,7 @@ await runBot({
       const cost = Number(holding.cost_lamports);
       const value = sellValue(state, mint, holding.token_amount);
       if (value > c.peakValue) c.peakValue = value;
-      let sell = false;
-      if (c.probe) sell = true; // probes round-trip immediately
-      else if (value <= cost * STOP) sell = true;
-      else if (value >= cost * TAKE_PROFIT) sell = true;
-      else if (c.peakValue >= cost * TRAIL_ARM && value <= c.peakValue * TRAIL) sell = true;
-      else if (c.firstBuySlot >= 0 && now - c.firstBuySlot > MAX_HOLD) sell = true;
-      else if (value < cost * 1.05 && flow(c, now, REVERSAL_WINDOW).net < -REVERSAL_OUTFLOW) sell = true;
-      if (sell) {
+      if (exitReason(c, now, cost, value) !== null) {
         c.exiting = true;
         orders.push({ side: 'sell', mint, token_amount: holding.token_amount, max_slippage_bps: 1500 });
       }
